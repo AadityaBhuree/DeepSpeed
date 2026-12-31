@@ -224,13 +224,14 @@ if _TRITON_AVAILABLE:
             row = step * BLOCK_M + tl.arange(0, BLOCK_M)
             mask_m = row < m_size
             offs_m = m_start + row
+            offs_m_i64 = offs_m.to(tl.int64)
             a_tile = tl.load(
-                a_ptr + offs_m[:, None] * stride_am + offs_k[None, :] * stride_ak,
+                a_ptr + offs_m_i64[:, None] * stride_am + offs_k[None, :] * stride_ak,
                 mask=mask_m[:, None] & mask_k[None, :],
                 other=0.0,
             )  # [BLOCK_M, BLOCK_K]
             g_tile = tl.load(
-                g_ptr + offs_m[:, None] * stride_gm + offs_n[None, :] * stride_gn,
+                g_ptr + offs_m_i64[:, None] * stride_gm + offs_n[None, :] * stride_gn,
                 mask=mask_m[:, None] & mask_n[None, :],
                 other=0.0,
             )  # [BLOCK_M, BLOCK_N]
@@ -241,7 +242,10 @@ if _TRITON_AVAILABLE:
                 acc += tl.dot(tl.trans(a_tile), g_tile)
 
         out = acc.to(out_ptr.dtype.element_ty)
-        out_base = out_ptr + pid_e * stride_oe
+        # int64: ``pid_e * stride_oe`` reaches E*K*NO elements, which overflows
+        # int32 for large experts (e.g. 64 x 4096 x 14336) and wraps to a
+        # negative offset, giving an out-of-bounds pointer.
+        out_base = out_ptr + pid_e.to(tl.int64) * stride_oe
         tl.store(
             out_base + offs_k[:, None] * stride_ok + offs_n[None, :] * stride_on,
             out,
